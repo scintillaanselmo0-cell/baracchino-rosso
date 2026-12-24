@@ -111,6 +111,7 @@ const CLIENT_SLUG = new URLSearchParams(location.search).get("c") || "baracchino
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 let CFG=null, TYPES=[], SELECTED=null, PARTY=2;
+let SLOT_CAP=null, SLOT_USED={}, SLOT_MODE="per_day";   // disponibilità per slot
 const $ = s => document.querySelector(s);
 const esc = s => (s??"").toString().replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
@@ -153,7 +154,15 @@ function allowedDates(rules){
   }
   return out;
 }
-function timeSlots(rules){
+function isoWeekday(dateStr){ const d=new Date(dateStr+"T00:00:00"); return ((d.getDay()+6)%7)+1; } // 1=Lun..7=Dom
+function timeSlots(rules, dateStr){
+  // modello a slot discreti per tipo-giorno (ristorante): Dom 13/14:30/15:30 · Lun-Sab 13/14/14:30/15
+  if(rules.slot_sets && rules.slot_sets.length && dateStr){
+    const iso=isoWeekday(dateStr);
+    const set=rules.slot_sets.find(s=>(s.weekdays||[]).includes(iso));
+    return (set && set.times && set.times.length) ? set.times.slice() : [];
+  }
+  // fallback: finestre + passo uniforme (altri clienti)
   const step=rules.slot_minutes||30, out=[];
   const wins = (rules.windows && rules.windows.length)
     ? rules.windows
@@ -201,6 +210,8 @@ function renderForm(){
           </div>
         </div>
 
+        <div id="ritardoNote" style="font-size:12.5px; color:var(--muted); background:var(--sand); border-radius:10px; padding:10px 12px; margin:-4px 0 16px; display:none"></div>
+
         <div id="bookingFields">
         <div class="grp">
           <label class="lab">Persone</label>
@@ -220,8 +231,8 @@ function renderForm(){
           <input id="phone" class="f" type="tel" placeholder="350 142 7341" autocomplete="tel" inputmode="tel" />
         </div>
         <div class="grp">
-          <label class="lab" for="notes">Note <span style="color:var(--muted);font-weight:500">(facoltative)</span></label>
-          <textarea id="notes" class="f" placeholder="Allergie, seggiolone, tavolo vista mare…"></textarea>
+          <label class="lab" for="notes">Allergie <span style="color:var(--muted);font-weight:500">(facoltative)</span></label>
+          <textarea id="notes" class="f" placeholder="Es. allergia a crostacei, glutine, frutta a guscio…"></textarea>
         </div>
 
         <label class="consent">
@@ -265,6 +276,13 @@ function selectType(i){
   document.documentElement.style.setProperty("--cta", cta);
 
   const rules=TYPES[i].rules||{};
+  // nota tolleranza ritardo
+  const rn=$("#ritardoNote");
+  if(rn){
+    const late=(rules.late_minutes!=null)?rules.late_minutes:null;
+    if(late){ rn.style.display="block"; rn.innerHTML=`⏱️ Ti aspettiamo in orario: oltre <b>${late} minuti</b> di ritardo la prenotazione può essere annullata.`; }
+    else rn.style.display="none";
+  }
   // date
   const dates=allowedDates(rules);
   const dsel=$("#date");
@@ -289,41 +307,59 @@ async function refreshTimes(){
   const rules=TYPES[SELECTED].rules||{};
   const tsel=$("#time");
   const date=$("#date").value;
-  let avail=null;
+  const slots=timeSlots(rules, date);
+
+  SLOT_CAP=null; SLOT_USED={}; SLOT_MODE="per_day";
   if(date && rules.capacity){
     try{
-      const { data } = await sb.rpc("get_availability",{ p_slug:CLIENT_SLUG, p_type_key:TYPES[SELECTED].key, p_date:date });
-      avail = data || null;
-    }catch(e){ avail=null; }
+      const { data } = await sb.rpc("get_slot_availability",{ p_slug:CLIENT_SLUG, p_type_key:TYPES[SELECTED].key, p_date:date });
+      if(data){ SLOT_CAP=Number(data.capacity); SLOT_USED=data.used||{}; SLOT_MODE=data.mode||"per_day"; }
+    }catch(e){ SLOT_CAP=null; }
   }
 
-  if(avail && Number(avail.remaining) <= 0){
-    tsel.innerHTML = `<option>— completo —</option>`;
+  const remOf = t => SLOT_CAP==null ? Infinity : Math.max(SLOT_CAP-(Number(SLOT_USED[t])||0), 0);
+  const openSlots = slots.filter(t=>remOf(t)>0);
+
+  // tutti gli slot del giorno al completo -> pannello "contattare la struttura"
+  if(SLOT_CAP!=null && slots.length && openSlots.length===0){
+    tsel.innerHTML = `<option value="">— al completo —</option>`;
     showFull(date);
+    applySlotMax();
     return;
   }
 
   hideFull();
-  tsel.innerHTML = timeSlots(rules).map(t=>`<option value="${t}">${t}</option>`).join("");
-  // se restano pochi posti, limita il numero di coperti selezionabili
-  const maxRule = rules.max_party||20;
-  const cap = (avail && avail.remaining) ? Math.min(maxRule, Number(avail.remaining)) : maxRule;
-  $("#dynamic").dataset.max = cap;
-  if(PARTY>cap){ PARTY=cap; $("#party").textContent=PARTY; }
+  tsel.innerHTML = slots.length
+    ? slots.map(t=> remOf(t)>0
+        ? `<option value="${t}">${t}</option>`
+        : `<option value="${t}" disabled>${t} — completo</option>`).join("")
+    : `<option value="">Nessun orario per questo giorno</option>`;
+  if(openSlots.length) tsel.value=openSlots[0];
+  applySlotMax();
+}
+
+// limita i coperti ai posti residui dello slot scelto
+function applySlotMax(){
+  const rules=(TYPES[SELECTED]||{}).rules||{};
+  const maxRule=rules.max_party||20;
+  const t=$("#time")?$("#time").value:"";
+  let rem = (SLOT_CAP==null || !t) ? maxRule : Math.max(0, SLOT_CAP-(Number(SLOT_USED[t])||0));
+  const cap=Math.max(1, Math.min(maxRule, rem));
+  const dyn=$("#dynamic"); if(dyn) dyn.dataset.max=cap;
+  if(PARTY>cap){ PARTY=cap; const p=$("#party"); if(p) p.textContent=PARTY; }
 }
 
 function showFull(date){
   const bf=$("#bookingFields"); if(bf) bf.style.display="none";
   const fp=$("#fullPanel"); if(!fp) return;
   const d = date ? new Date(date+"T00:00:00").toLocaleDateString("it-IT",{weekday:"long",day:"numeric",month:"long"}) : "questa data";
-  const phone=(CFG_phone()||"").replace(/\D/g,"");
-  const msg=encodeURIComponent(`Ciao! Vorrei prenotare per ${d} ma il form risulta al completo. Potete verificare la disponibilità?`);
+  const tel=(CFG_phone()||"").replace(/[^\d+]/g,"");
   fp.style.display="block";
   fp.innerHTML = `
-    <div style="background:var(--sand); border-radius:14px; padding:20px; text-align:center">
-      <div style="font-weight:700; margin-bottom:6px">Al completo online per ${d}</div>
-      <div style="color:var(--muted); font-size:14px; margin-bottom:16px">Scrivici su WhatsApp: verifichiamo la disponibilità e cerchiamo di trovarti posto.</div>
-      ${phone?`<a class="cta" style="display:inline-block; width:auto; padding-left:28px; padding-right:28px; text-decoration:none" href="https://wa.me/${phone}?text=${msg}" target="_blank" rel="noopener">Scrivici su WhatsApp</a>`:`<div style="color:var(--muted)">Contatta direttamente l'attività.</div>`}
+    <div style="background:var(--sand); border-radius:14px; padding:22px; text-align:center">
+      <div style="font-weight:800; font-size:16px; letter-spacing:.3px; margin-bottom:6px">CONTATTARE LA STRUTTURA</div>
+      <div style="color:var(--muted); font-size:14px; margin-bottom:16px">Siamo al completo online per ${d}. Chiamaci per verificare la disponibilità.</div>
+      ${tel?`<a class="cta" style="display:inline-block; width:auto; padding-left:28px; padding-right:28px; text-decoration:none" href="tel:${tel}">📞 Chiama la struttura</a>`:`<div style="color:var(--muted)">Contatta direttamente l'attività.</div>`}
     </div>`;
 }
 function hideFull(){
@@ -339,6 +375,7 @@ function wireDynamic(){
   $("#plus").addEventListener("click", ()=>{ if(PARTY<max()){PARTY++; $("#party").textContent=PARTY;} });
   $("#privacyToggle").addEventListener("click",()=>$("#privacyFull").classList.toggle("show"));
   $("#date").addEventListener("change", refreshTimes);
+  $("#time").addEventListener("change", applySlotMax);
   $("#submit").addEventListener("click", submit);
 }
 
@@ -369,11 +406,11 @@ async function submit(){
   if(error){ return fail("Si è verificato un errore. Riprova o chiamaci."); }
   if(!data || !data.ok){
     const err = data && data.error ? data.error : "Impossibile completare la prenotazione.";
-    if(/completo|posti/i.test(err)){
-      const ph=(CFG_phone()||"").replace(/\D/g,"");
-      const wmsg=encodeURIComponent(`Ciao! Vorrei prenotare ma risulta al completo per la data scelta. Potete verificare la disponibilità?`);
-      msg.innerHTML = `${err}.${ph?` <a href="https://wa.me/${ph}?text=${wmsg}" target="_blank" rel="noopener" style="color:inherit; text-decoration:underline; font-weight:700">Scrivici su WhatsApp</a> per verificare la disponibilità.`:""}`;
+    if(/completo|posti|struttura/i.test(err)){
+      const tel=(CFG_phone()||"").replace(/[^\d+]/g,"");
+      msg.innerHTML = `${esc(err)}${tel?` <a href="tel:${tel}" style="color:inherit; text-decoration:underline; font-weight:700">Chiama la struttura</a>`:""}`;
       msg.style.display="block"; window.scrollTo({top:0,behavior:"smooth"});
+      refreshTimes();   // aggiorna gli slot residui
       return;
     }
     return fail(err);
