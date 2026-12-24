@@ -137,9 +137,9 @@ const DATA = {
         voci: [
           { nome: "Panino con la mortadella", prezzo: "5€" },
           { nome: "Panino prosciutto crudo", prezzo: "5€" },
-          { nome: "Panino crudo e mozzarella", prezzo: "7€" },
+          { nome: "Panino crudo e mozzarella", prezzo: "8€" },
           { nome: "Panino cotoletta & patatine", prezzo: "8€" },
-          { nome: "Bruschettone pomodoro & stracciata", prezzo: "8€", tag: ["veg"] },
+          { nome: "Bruschettone pomodoro & stracciata", prezzo: "10€", tag: ["veg"] },
           { nome: "Patatine fritte", prezzo: "6€", tag: ["veg"] },
           { nome: "Frittura all'italiana", prezzo: "5€" },
           { nome: "Frittura gamberi & calamari", prezzo: "13€", tag: ["pesce", "firma"] },
@@ -172,7 +172,7 @@ const DATA = {
         voci: [
           { nome: "Frittura di gamberi, calamari e verdurine", prezzo: "22€", tag: ["pesce", "firma"] },
           { nome: "Grigliata di mare", prezzo: "25€", tag: ["pesce"] },
-          { nome: "Black Angus con patate al forno", prezzo: "27€", tag: ["carne"] }
+          { nome: "Black Angus con patate al forno", prezzo: "29€", tag: ["carne"] }
         ]
       },
 
