@@ -340,13 +340,26 @@ async function refreshTimes(){
 
 // limita i coperti ai posti residui dello slot scelto
 function applySlotMax(){
+  // niente taglio automatico ai posti residui: il massimo è quello del tipo.
+  // la verifica capienza (con margine) avviene al momento dell'invio.
   const rules=(TYPES[SELECTED]||{}).rules||{};
   const maxRule=rules.max_party||20;
-  const t=$("#time")?$("#time").value:"";
-  let rem = (SLOT_CAP==null || !t) ? maxRule : Math.max(0, SLOT_CAP-(Number(SLOT_USED[t])||0));
-  const cap=Math.max(1, Math.min(maxRule, rem));
-  const dyn=$("#dynamic"); if(dyn) dyn.dataset.max=cap;
-  if(PARTY>cap){ PARTY=cap; const p=$("#party"); if(p) p.textContent=PARTY; }
+  const dyn=$("#dynamic"); if(dyn) dyn.dataset.max=maxRule;
+  if(PARTY>maxRule){ PARTY=maxRule; const p=$("#party"); if(p) p.textContent=PARTY; }
+}
+
+// true se la prenotazione NON è ammessa in automatico (slot pieno o oltre il margine)
+function overCapacity(time, party){
+  if(SLOT_CAP==null || !time) return false;
+  const used=Number(SLOT_USED[time])||0;
+  const margin=Number((TYPES[SELECTED].rules||{}).overflow_margin)||0;
+  return (used>=SLOT_CAP) || (used + party > SLOT_CAP + margin);
+}
+function showCallMsg(){
+  const msg=$("#formMsg");
+  const tel=(CFG_phone()||"").replace(/[^\d+]/g,"");
+  msg.innerHTML = `Questo orario è al completo online.${tel?` <a href="tel:${tel}" style="color:inherit; text-decoration:underline; font-weight:700">Chiama la struttura</a>`:""} per verificare la disponibilità.`;
+  msg.style.display="block"; window.scrollTo({top:0,behavior:"smooth"});
 }
 
 function showFull(date){
@@ -394,6 +407,9 @@ async function submit(){
   if(!name) return fail("Inserisci il tuo nome.");
   if(!/\d{6,}/.test(phone.replace(/\D/g,""))) return fail("Inserisci un numero di telefono valido.");
   if(!consent) return fail("Serve il consenso privacy per inviare la richiesta.");
+
+  // pre-check capienza con margine: se non rientra, avviso Chiama e non invio
+  if(overCapacity(time, PARTY)){ showCallMsg(); refreshTimes(); return; }
 
   const btn=$("#submit"); btn.disabled=true; btn.textContent="Invio…";
   const { data, error } = await sb.rpc("create_public_booking",{
