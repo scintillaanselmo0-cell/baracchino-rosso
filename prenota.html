@@ -317,25 +317,28 @@ async function refreshTimes(){
     }catch(e){ SLOT_CAP=null; }
   }
 
-  const remOf = t => SLOT_CAP==null ? Infinity : Math.max(SLOT_CAP-(Number(SLOT_USED[t])||0), 0);
-  const openSlots = slots.filter(t=>remOf(t)>0);
+  // al completo = nessun posto sotto il tetto (il margine vale solo se si parte sotto la capienza)
+  const isFull = t => SLOT_CAP!=null && (Number(SLOT_USED[t])||0) >= SLOT_CAP;
 
-  // tutti gli slot del giorno al completo -> pannello "contattare la struttura"
-  if(SLOT_CAP!=null && slots.length && openSlots.length===0){
-    tsel.innerHTML = `<option value="">— al completo —</option>`;
-    showFull(date);
-    applySlotMax();
-    return;
-  }
-
-  hideFull();
+  // tutti gli orari restano SELEZIONABILI: quelli pieni sono etichettati e, se scelti, mostrano "Chiama"
   tsel.innerHTML = slots.length
-    ? slots.map(t=> remOf(t)>0
-        ? `<option value="${t}">${t}</option>`
-        : `<option value="${t}" disabled>${t} — completo</option>`).join("")
+    ? slots.map(t=> `<option value="${t}">${t}${isFull(t)?' — al completo':''}</option>`).join("")
     : `<option value="">Nessun orario per questo giorno</option>`;
-  if(openSlots.length) tsel.value=openSlots[0];
-  applySlotMax();
+  // preseleziona il primo orario con disponibilità, altrimenti il primo
+  const firstOpen = slots.find(t=>!isFull(t));
+  tsel.value = firstOpen || (slots[0]||"");
+  onSlotChange();
+}
+
+// mostra i campi di prenotazione oppure l'avviso "Chiama" a seconda che lo slot scelto sia pieno
+function onSlotChange(){
+  const t=$("#time")?$("#time").value:"";
+  if(SLOT_CAP!=null && t && (Number(SLOT_USED[t])||0) >= SLOT_CAP){
+    showFull($("#date").value);   // orario al completo: non prenotabile online, solo Chiama
+  } else {
+    hideFull();
+    applySlotMax();
+  }
 }
 
 // limita i coperti ai posti residui dello slot scelto
@@ -366,12 +369,13 @@ function showFull(date){
   const bf=$("#bookingFields"); if(bf) bf.style.display="none";
   const fp=$("#fullPanel"); if(!fp) return;
   const d = date ? new Date(date+"T00:00:00").toLocaleDateString("it-IT",{weekday:"long",day:"numeric",month:"long"}) : "questa data";
+  const t = $("#time") ? $("#time").value : "";
   const tel=(CFG_phone()||"").replace(/[^\d+]/g,"");
   fp.style.display="block";
   fp.innerHTML = `
     <div style="background:var(--sand); border-radius:14px; padding:22px; text-align:center">
       <div style="font-weight:800; font-size:16px; letter-spacing:.3px; margin-bottom:6px">CONTATTARE LA STRUTTURA</div>
-      <div style="color:var(--muted); font-size:14px; margin-bottom:16px">Siamo al completo online per ${d}. Chiamaci per verificare la disponibilità.</div>
+      <div style="color:var(--muted); font-size:14px; margin-bottom:16px">${t?`Le <b>${t}</b> di ${d} sono`:`Siamo`} al completo online. Chiamaci per verificare la disponibilità.</div>
       ${tel?`<a class="cta" style="display:inline-block; width:auto; padding-left:28px; padding-right:28px; text-decoration:none" href="tel:${tel}">📞 Chiama la struttura</a>`:`<div style="color:var(--muted)">Contatta direttamente l'attività.</div>`}
     </div>`;
 }
@@ -388,7 +392,7 @@ function wireDynamic(){
   $("#plus").addEventListener("click", ()=>{ if(PARTY<max()){PARTY++; $("#party").textContent=PARTY;} });
   $("#privacyToggle").addEventListener("click",()=>$("#privacyFull").classList.toggle("show"));
   $("#date").addEventListener("change", refreshTimes);
-  $("#time").addEventListener("change", applySlotMax);
+  $("#time").addEventListener("change", onSlotChange);
   $("#submit").addEventListener("click", submit);
 }
 
